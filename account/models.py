@@ -1,7 +1,7 @@
 import uuid
 from pathlib import Path
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
 from django.templatetags.static import static
 
@@ -18,10 +18,10 @@ def profile_picture_upload_path(instance: 'Profile', filename: str) -> str:
 class WorkGroup(models.Model):
     name = models.CharField(max_length=150, unique=True)
     description = models.TextField(blank=True)
-    owner = models.OneToOneField(
+    owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
-        related_name='owned_group',
+        related_name='owned_groups',
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -32,79 +32,95 @@ class WorkGroup(models.Model):
     def __str__(self) -> str:
         return self.name
 
+    def get_managers(self):
+        return (
+            self.members.select_related('user')
+            .filter(role=Profile.Role.MANAGER)
+            .order_by('user__username')
+        )
+
+    def get_regular_members(self):
+        return (
+            self.members.select_related('user')
+            .filter(role=Profile.Role.MEMBER)
+            .order_by('user__username')
+        )
+
     @classmethod
     @transaction.atomic
-    def create_with_owner(cls, *, name: str, description: str, owner) -> 'WorkGroup':
-        owner_profile = Profile.objects.select_for_update().get(user=owner)
-        if owner_profile.group_id is not None or hasattr(owner, 'owned_group'):
-            raise ValidationError('User already belongs to or owns a group.')
+    def create_with_admin(cls, *, name: str, description: str, admin_user) -> 'WorkGroup':
+        admin_profile, _ = Profile.objects.select_for_update().get_or_create(user=admin_user)
+        if not admin_profile.is_admin:
+            raise PermissionDenied('Only platform administrators can create groups.')
 
-        group = cls.objects.create(
+        return cls.objects.create(
             name=name,
             description=description,
-            owner=owner,
+            owner=admin_user,
         )
-        owner_profile.group = group
-        if owner_profile.role != Profile.Role.ADMIN:
-            owner_profile.role = Profile.Role.MANAGER
-        owner_profile.save(update_fields=['group', 'role', 'updated_at'])
-        return group
+
+    @transaction.atomic
+    def assign_manager(self, user) -> 'Profile':
+        target_profile, _ = Profile.objects.select_for_update().get_or_create(user=user)
+        if target_profile.is_admin:
+            raise ValidationError('Platform administrators cannot be assigned as group managers.')
+
+        if target_profile.group_id == self.id:
+            if target_profile.role == Profile.Role.MANAGER:
+                raise ValidationError('This user is already a manager of this group.')
+            target_profile.role = Profile.Role.MANAGER
+            target_profile.save(update_fields=['role', 'updated_at'])
+            return target_profile
+
+        if target_profile.group_id is not None:
+            raise ValidationError('This user already belongs to another group.')
+
+        target_profile.group = self
+        target_profile.role = Profile.Role.MANAGER
+        target_profile.save(update_fields=['group', 'role', 'updated_at'])
+        return target_profile
+
+    @transaction.atomic
+    def demote_manager(self, user) -> 'Profile':
+        target_profile = Profile.objects.select_for_update().get(user=user)
+        if target_profile.group_id != self.id or target_profile.role != Profile.Role.MANAGER:
+            raise ValidationError('Selected user is not a manager of this group.')
+
+        target_profile.role = Profile.Role.MEMBER
+        target_profile.save(update_fields=['role', 'updated_at'])
+        return target_profile
 
     @transaction.atomic
     def add_member(self, user) -> 'Profile':
-        target_profile = Profile.objects.select_for_update().get(user=user)
-        if target_profile.group_id is not None or hasattr(user, 'owned_group'):
+        target_profile, _ = Profile.objects.select_for_update().get_or_create(user=user)
+        if target_profile.is_admin:
+            raise ValidationError('Platform administrators cannot be added as group members.')
+        if target_profile.group_id is not None:
             raise ValidationError('This user already belongs to a group.')
 
         target_profile.group = self
-        if target_profile.role != Profile.Role.ADMIN:
-            target_profile.role = Profile.Role.MEMBER
+        target_profile.role = Profile.Role.MEMBER
         target_profile.save(update_fields=['group', 'role', 'updated_at'])
         return target_profile
 
     @transaction.atomic
     def remove_member(self, user) -> 'Profile':
-        if user.id == self.owner_id:
-            raise ValidationError('Group owner cannot be removed as a regular member.')
-
         target_profile = Profile.objects.select_for_update().get(user=user)
         if target_profile.group_id != self.id:
             raise ValidationError('User does not belong to this group.')
 
         target_profile.group = None
-        if target_profile.role != Profile.Role.ADMIN:
+        if not target_profile.is_admin:
             target_profile.role = Profile.Role.NONE
         target_profile.save(update_fields=['group', 'role', 'updated_at'])
         return target_profile
-
-    @transaction.atomic
-    def transfer_ownership(self, new_owner) -> None:
-        if new_owner.id == self.owner_id:
-            raise ValidationError('Selected user is already the group owner.')
-
-        new_owner_profile = Profile.objects.select_for_update().get(user=new_owner)
-        if new_owner_profile.group_id != self.id:
-            raise ValidationError('New owner must be an existing member of this group.')
-
-        old_owner_profile = Profile.objects.select_for_update().get(user=self.owner)
-
-        self.owner = new_owner
-        self.save(update_fields=['owner', 'updated_at'])
-
-        if old_owner_profile.role != Profile.Role.ADMIN:
-            old_owner_profile.role = Profile.Role.MEMBER
-            old_owner_profile.save(update_fields=['role', 'updated_at'])
-
-        if new_owner_profile.role != Profile.Role.ADMIN:
-            new_owner_profile.role = Profile.Role.MANAGER
-            new_owner_profile.save(update_fields=['role', 'updated_at'])
 
     @transaction.atomic
     def delete(self, *args, **kwargs):
         member_profiles = list(Profile.objects.select_for_update().filter(group=self))
         for profile in member_profiles:
             profile.group = None
-            if profile.role != Profile.Role.ADMIN:
+            if not profile.is_admin:
                 profile.role = Profile.Role.NONE
             profile.save(update_fields=['group', 'role', 'updated_at'])
         return super().delete(*args, **kwargs)
@@ -149,6 +165,10 @@ class Profile(models.Model):
 
     def __str__(self) -> str:
         return f'{self.user.username} ({self.get_role_display()})'
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == self.Role.ADMIN or bool(self.user.is_superuser)
 
     @property
     def get_profile_picture_url(self) -> str:

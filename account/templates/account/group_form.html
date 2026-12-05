@@ -29,7 +29,7 @@
                         <button type="submit" class="btn btn-primary">
                             {% if object %}Save Changes{% else %}Create Group{% endif %}
                         </button>
-                        <a href="{% if object %}{% url 'group_detail' %}{% else %}{% url 'home' %}{% endif %}"
+                        <a href="{% if object %}{% url 'group_detail_by_id' object.id %}{% else %}{% url 'group_list' %}{% endif %}"
                            class="btn btn-outline-secondary">Cancel</a>
                     </div>
                 </form>

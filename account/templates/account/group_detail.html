@@ -6,13 +6,17 @@
     <div class="card-header bg-white d-flex justify-content-between align-items-center">
         <div>
             <h4 class="mb-0">{{ group.name }}</h4>
-            <small class="text-muted">Manager: {{ group.owner.username }}</small>
+            <small class="text-muted">Administrator: {{ group.owner.username }}</small>
         </div>
         <div class="d-flex gap-2">
-            {% if is_manager %}
-                <a href="{% url 'group_edit' %}" class="btn btn-outline-primary btn-sm">Edit Group</a>
-                <a href="{% url 'group_delete' %}" class="btn btn-outline-danger btn-sm">Delete Group</a>
+            {% if is_admin %}
+                <a href="{% url 'group_list' %}" class="btn btn-outline-secondary btn-sm">All Groups</a>
+                <a href="{% url 'group_edit_by_id' group.id %}" class="btn btn-outline-primary btn-sm">Edit Group</a>
+                <a href="{% url 'group_delete_by_id' group.id %}" class="btn btn-outline-danger btn-sm">Delete Group</a>
             {% else %}
+                {% if is_assigned_manager %}
+                    <a href="{% url 'group_edit_by_id' group.id %}" class="btn btn-outline-primary btn-sm">Edit Group</a>
+                {% endif %}
                 <form method="post" action="{% url 'group_leave' %}">
                     {% csrf_token %}
                     <button type="submit" class="btn btn-outline-danger btn-sm">Leave Group</button>
@@ -25,31 +29,127 @@
     </div>
 </div>
 
-{% if is_manager %}
-    <div class="card shadow-sm mb-4">
-        <div class="card-header bg-white">
-            <h6 class="mb-0">Add Member</h6>
-        </div>
-        <div class="card-body">
-            <form method="post" action="{% url 'group_add_member' %}" class="row g-2 align-items-end">
-                {% csrf_token %}
-                <div class="col-md-8">
-                    <label for="{{ add_member_form.username.id_for_label }}" class="form-label">
-                        {{ add_member_form.username.label }}
-                    </label>
-                    {{ add_member_form.username }}
+{% if can_manage %}
+    <div class="row g-4 mb-4">
+        {% if is_admin %}
+            <div class="col-md-6">
+                <div class="card shadow-sm h-100">
+                    <div class="card-header bg-white">
+                        <h6 class="mb-0">Assign Manager</h6>
+                    </div>
+                    <div class="card-body">
+                        <form method="post" action="{% url 'group_assign_manager' group.id %}" class="row g-2 align-items-end">
+                            {% csrf_token %}
+                            <div class="col-sm-8">
+                                <label for="{{ assign_manager_form.username.id_for_label }}" class="form-label">
+                                    {{ assign_manager_form.username.label }}
+                                </label>
+                                {{ assign_manager_form.username }}
+                            </div>
+                            <div class="col-sm-4">
+                                <button type="submit" class="btn btn-warning w-100">Assign Manager</button>
+                            </div>
+                            <div class="col-12">
+                                <div class="form-text">{{ assign_manager_form.username.help_text }}</div>
+                            </div>
+                        </form>
+                    </div>
                 </div>
-                <div class="col-md-4">
-                    <button type="submit" class="btn btn-success w-100">Add to Group</button>
+            </div>
+        {% endif %}
+
+        <div class="{% if is_admin %}col-md-6{% else %}col-12{% endif %}">
+            <div class="card shadow-sm h-100">
+                <div class="card-header bg-white">
+                    <h6 class="mb-0">Add Member</h6>
                 </div>
-            </form>
+                <div class="card-body">
+                    <form method="post" action="{% url 'group_add_member_by_id' group.id %}" class="row g-2 align-items-end">
+                        {% csrf_token %}
+                        <div class="col-sm-8">
+                            <label for="{{ add_member_form.username.id_for_label }}" class="form-label">
+                                {{ add_member_form.username.label }}
+                            </label>
+                            {{ add_member_form.username }}
+                        </div>
+                        <div class="col-sm-4">
+                            <button type="submit" class="btn btn-success w-100">Add Member</button>
+                        </div>
+                        <div class="col-12">
+                            <div class="form-text">{{ add_member_form.username.help_text }}</div>
+                        </div>
+                    </form>
+                </div>
+            </div>
         </div>
     </div>
 {% endif %}
 
+<div class="card shadow-sm mb-4">
+    <div class="card-header bg-white">
+        <h6 class="mb-0">Group Managers ({{ managers|length }})</h6>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Manager</th>
+                    <th>Email</th>
+                    <th>Role</th>
+                    <th class="text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for manager_profile in managers %}
+                    <tr>
+                        <td>
+                            <div class="d-flex align-items-center gap-2">
+                                <img src="{{ manager_profile.get_profile_picture_url }}" alt="Avatar"
+                                     class="rounded-circle object-fit-cover" width="32" height="32">
+                                <a href="{% url 'user_profile_detail' manager_profile.user.id %}" class="text-decoration-none">
+                                    {{ manager_profile.user.username }}
+                                </a>
+                            </div>
+                        </td>
+                        <td>{{ manager_profile.user.email|default:"—" }}</td>
+                        <td><span class="badge bg-warning text-dark">{{ manager_profile.get_role_display }}</span></td>
+                        <td class="text-end">
+                            {% if is_admin %}
+                                <form method="post"
+                                      action="{% url 'group_demote_manager' group.id manager_profile.user.id %}"
+                                      class="d-inline">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn btn-outline-secondary btn-sm">
+                                        Demote to Member
+                                    </button>
+                                </form>
+                                <form method="post"
+                                      action="{% url 'group_remove_member_by_id' group.id manager_profile.user.id %}"
+                                      class="d-inline">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn btn-outline-danger btn-sm">
+                                        Remove
+                                    </button>
+                                </form>
+                            {% else %}
+                                <a href="{% url 'user_profile_detail' manager_profile.user.id %}"
+                                   class="btn btn-outline-secondary btn-sm">View</a>
+                            {% endif %}
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr>
+                        <td colspan="4" class="text-center text-muted py-3">No managers assigned to this group yet.</td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
 <div class="card shadow-sm">
     <div class="card-header bg-white">
-        <h6 class="mb-0">Group Members ({{ members|length }})</h6>
+        <h6 class="mb-0">Group Members ({{ regular_members|length }})</h6>
     </div>
     <div class="table-responsive">
         <table class="table table-hover align-middle mb-0">
@@ -62,7 +162,7 @@
                 </tr>
             </thead>
             <tbody>
-                {% for member_profile in members %}
+                {% for member_profile in regular_members %}
                     <tr>
                         <td>
                             <div class="d-flex align-items-center gap-2">
@@ -76,17 +176,19 @@
                         <td>{{ member_profile.user.email|default:"—" }}</td>
                         <td><span class="badge bg-secondary">{{ member_profile.get_role_display }}</span></td>
                         <td class="text-end">
-                            {% if is_manager and member_profile.user.id != group.owner.id %}
+                            {% if is_admin %}
                                 <form method="post"
-                                      action="{% url 'group_transfer_ownership' member_profile.user.id %}"
+                                      action="{% url 'group_promote_manager' group.id member_profile.user.id %}"
                                       class="d-inline">
                                     {% csrf_token %}
                                     <button type="submit" class="btn btn-outline-warning btn-sm">
                                         Make Manager
                                     </button>
                                 </form>
+                            {% endif %}
+                            {% if can_manage %}
                                 <form method="post"
-                                      action="{% url 'group_remove_member' member_profile.user.id %}"
+                                      action="{% url 'group_remove_member_by_id' group.id member_profile.user.id %}"
                                       class="d-inline">
                                     {% csrf_token %}
                                     <button type="submit" class="btn btn-outline-danger btn-sm">
@@ -98,6 +200,10 @@
                                    class="btn btn-outline-secondary btn-sm">View</a>
                             {% endif %}
                         </td>
+                    </tr>
+                {% empty %}
+                    <tr>
+                        <td colspan="4" class="text-center text-muted py-3">No regular members in this group yet.</td>
                     </tr>
                 {% endfor %}
             </tbody>

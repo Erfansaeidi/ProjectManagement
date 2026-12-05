@@ -1,16 +1,32 @@
 from django.contrib import messages
 from django.contrib.auth import get_user_model
-from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404, redirect
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
 from django.views import View
-from django.views.generic import CreateView, DeleteView, DetailView, FormView, TemplateView, UpdateView
+from django.views.generic import (
+    CreateView,
+    DeleteView,
+    DetailView,
+    FormView,
+    ListView,
+    TemplateView,
+    UpdateView,
+)
 
-from .forms import AddGroupMemberForm, ProfileUpdateForm, SignUpForm, WorkGroupForm
+from .forms import (
+    AddGroupMemberForm,
+    AssignGroupManagerForm,
+    ProfileUpdateForm,
+    SignUpForm,
+    WorkGroupForm,
+)
 from .mixins import (
-    GroupManagerRequiredMixin,
-    GroupMemberRequiredMixin,
+    AdminGroupRequiredMixin,
+    AdminRequiredMixin,
+    GroupAccessMixin,
+    GroupManagementMixin,
     SameGroupProfileAccessMixin,
     UserProfileMixin,
 )
@@ -29,6 +45,14 @@ class HomeView(TemplateView):
                 user=self.request.user
             )
             context['profile'] = profile
+            if profile.is_admin:
+                qs = (
+                    WorkGroup.objects.all()
+                    if self.request.user.is_superuser
+                    else WorkGroup.objects.filter(owner=self.request.user)
+                )
+                context['admin_groups'] = qs.prefetch_related('members__user')[:5]
+                context['admin_group_count'] = qs.count()
         return context
 
 
@@ -100,66 +124,84 @@ class ProfilePictureDeleteView(UserProfileMixin, View):
         return redirect('profile_edit')
 
 
-class WorkGroupCreateView(UserProfileMixin, CreateView):
+class WorkGroupListView(AdminRequiredMixin, ListView):
+    model = WorkGroup
+    template_name = 'account/group_list.html'
+    context_object_name = 'groups'
+
+    def get_queryset(self):
+        qs = (
+            WorkGroup.objects.all()
+            if self.request.user.is_superuser
+            else WorkGroup.objects.filter(owner=self.request.user)
+        )
+        return qs.select_related('owner').prefetch_related('members__user').annotate(
+            manager_count=Count('members', filter=Q(members__role=Profile.Role.MANAGER)),
+            member_count=Count('members', filter=Q(members__role=Profile.Role.MEMBER)),
+        )
+
+
+class WorkGroupCreateView(AdminRequiredMixin, CreateView):
     model = WorkGroup
     form_class = WorkGroupForm
     template_name = 'account/group_form.html'
-    success_url = reverse_lazy('group_detail')
-
-    def dispatch(self, request, *args, **kwargs):
-        if request.user.is_authenticated:
-            profile = self.get_user_profile()
-            if profile.group_id is not None or hasattr(request.user, 'owned_group'):
-                messages.warning(request, 'You already belong to a group.')
-                return redirect('group_detail')
-        return super().dispatch(request, *args, **kwargs)
 
     def form_valid(self, form):
         try:
-            self.object = WorkGroup.create_with_owner(
+            self.object = WorkGroup.create_with_admin(
                 name=form.cleaned_data['name'],
                 description=form.cleaned_data['description'],
-                owner=self.request.user,
+                admin_user=self.request.user,
             )
         except ValidationError as exc:
             form.add_error(None, exc)
             return self.form_invalid(form)
 
-        messages.success(self.request, 'Group created. Your role is now Manager.')
-        return redirect(self.get_success_url())
+        messages.success(self.request, f'Group "{self.object.name}" created successfully.')
+        return redirect('group_detail_by_id', group_id=self.object.id)
 
 
-class WorkGroupDetailView(GroupMemberRequiredMixin, DetailView):
+class WorkGroupDetailView(GroupAccessMixin, DetailView):
     model = WorkGroup
     template_name = 'account/group_detail.html'
     context_object_name = 'group'
 
+    def get(self, request, *args, **kwargs):
+        profile = self.get_user_profile()
+        if 'group_id' not in self.kwargs and profile.is_admin:
+            return redirect('group_list')
+        return super().get(request, *args, **kwargs)
+
     def get_object(self, queryset=None) -> WorkGroup:
-        return self.get_user_group()
+        return self.get_authorized_group()
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         profile = self.get_user_profile()
-        is_manager = (
-            self.object.owner_id == self.request.user.id
-            and profile.role in (Profile.Role.MANAGER, Profile.Role.ADMIN)
+        is_admin = self.is_group_admin(self.object, profile)
+        is_assigned_manager = (
+            profile.group_id == self.object.id
+            and profile.role == Profile.Role.MANAGER
         )
-        context['is_manager'] = is_manager
-        context['members'] = (
-            Profile.objects.select_related('user')
-            .filter(group=self.object)
-            .order_by('user__username')
-        )
-        if is_manager:
+        can_manage = is_admin or is_assigned_manager
+
+        context['is_admin'] = is_admin
+        context['is_assigned_manager'] = is_assigned_manager
+        context['can_manage'] = can_manage
+        context['managers'] = self.object.get_managers()
+        context['regular_members'] = self.object.get_regular_members()
+
+        if can_manage:
             context['add_member_form'] = AddGroupMemberForm()
+        if is_admin:
+            context['assign_manager_form'] = AssignGroupManagerForm(group=self.object)
         return context
 
 
-class WorkGroupUpdateView(GroupManagerRequiredMixin, UpdateView):
+class WorkGroupUpdateView(GroupManagementMixin, UpdateView):
     model = WorkGroup
     form_class = WorkGroupForm
     template_name = 'account/group_form.html'
-    success_url = reverse_lazy('group_detail')
 
     def get_object(self, queryset=None) -> WorkGroup:
         return self.get_managed_group()
@@ -169,31 +211,86 @@ class WorkGroupUpdateView(GroupManagerRequiredMixin, UpdateView):
         messages.success(self.request, 'Group details updated.')
         return response
 
+    def get_success_url(self):
+        return reverse('group_detail_by_id', kwargs={'group_id': self.object.id})
 
-class WorkGroupDeleteView(GroupManagerRequiredMixin, DeleteView):
+
+class WorkGroupDeleteView(AdminGroupRequiredMixin, DeleteView):
     model = WorkGroup
     template_name = 'account/group_confirm_delete.html'
-    success_url = reverse_lazy('home')
+    success_url = reverse_lazy('group_list')
     context_object_name = 'group'
 
     def get_object(self, queryset=None) -> WorkGroup:
-        return self.get_managed_group()
+        return self.get_admin_group()
 
     def form_valid(self, form):
         response = super().form_valid(form)
-        messages.success(self.request, 'Group deleted and all members reset to None.')
+        messages.success(self.request, 'Group deleted and all users detached.')
         return response
 
 
-class WorkGroupAddMemberView(GroupManagerRequiredMixin, FormView):
-    form_class = AddGroupMemberForm
-    success_url = reverse_lazy('group_detail')
+class WorkGroupAssignManagerView(AdminGroupRequiredMixin, FormView):
+    form_class = AssignGroupManagerForm
 
-    def http_method_not_allowed(self, request, *args, **kwargs):
-        return redirect('group_detail')
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs['group'] = self.get_admin_group()
+        return kwargs
+
+    def get(self, request, group_id: int, *args, **kwargs):
+        return redirect('group_detail_by_id', group_id=group_id)
+
+    def form_valid(self, form):
+        group = self.get_admin_group()
+        target_user = form.cleaned_data['username']
+        try:
+            group.assign_manager(target_user)
+            messages.success(
+                self.request,
+                f'{target_user.username} assigned as Manager of {group.name}.',
+            )
+        except ValidationError as exc:
+            messages.error(self.request, exc.message)
+        return redirect('group_detail_by_id', group_id=group.id)
+
+    def form_invalid(self, form):
+        for errors in form.errors.values():
+            for error in errors:
+                messages.error(self.request, error)
+        return redirect('group_detail_by_id', group_id=self.kwargs['group_id'])
+
+
+class WorkGroupPromoteManagerView(AdminGroupRequiredMixin, View):
+    def post(self, request, group_id: int, user_id: int, *args, **kwargs):
+        group = self.get_admin_group()
+        target_user = get_object_or_404(User, pk=user_id)
+        try:
+            group.assign_manager(target_user)
+            messages.success(request, f'{target_user.username} promoted to Manager.')
+        except ValidationError as exc:
+            messages.error(request, exc.message)
+        return redirect('group_detail_by_id', group_id=group.id)
+
+
+class WorkGroupDemoteManagerView(AdminGroupRequiredMixin, View):
+    def post(self, request, group_id: int, user_id: int, *args, **kwargs):
+        group = self.get_admin_group()
+        target_user = get_object_or_404(User, pk=user_id)
+        try:
+            group.demote_manager(target_user)
+            messages.success(request, f'{target_user.username} changed to Member.')
+        except ValidationError as exc:
+            messages.error(request, exc.message)
+        return redirect('group_detail_by_id', group_id=group.id)
+
+
+class WorkGroupAddMemberView(GroupManagementMixin, FormView):
+    form_class = AddGroupMemberForm
 
     def get(self, request, *args, **kwargs):
-        return redirect('group_detail')
+        group = self.get_managed_group()
+        return redirect('group_detail_by_id', group_id=group.id)
 
     def form_valid(self, form):
         group = self.get_managed_group()
@@ -206,44 +303,43 @@ class WorkGroupAddMemberView(GroupManagerRequiredMixin, FormView):
             )
         except ValidationError as exc:
             messages.error(self.request, exc.message)
-        return redirect(self.get_success_url())
+        return redirect('group_detail_by_id', group_id=group.id)
 
     def form_invalid(self, form):
+        group = self.get_managed_group()
         for errors in form.errors.values():
             for error in errors:
                 messages.error(self.request, error)
-        return redirect('group_detail')
+        return redirect('group_detail_by_id', group_id=group.id)
 
 
-class WorkGroupRemoveMemberView(GroupManagerRequiredMixin, View):
+class WorkGroupRemoveMemberView(GroupManagementMixin, View):
     def post(self, request, user_id: int, *args, **kwargs):
         group = self.get_managed_group()
-        target_user = get_object_or_404(User, pk=user_id)
+        viewer_profile = self.get_user_profile()
+        target_user = get_object_or_404(User.objects.select_related('profile'), pk=user_id)
+
+        if (
+            not self.is_group_admin(group, viewer_profile)
+            and hasattr(target_user, 'profile')
+            and target_user.profile.role == Profile.Role.MANAGER
+        ):
+            raise PermissionDenied('Only an administrator can remove a group manager.')
+
         try:
             group.remove_member(target_user)
             messages.success(request, f'{target_user.username} removed from {group.name}.')
         except ValidationError as exc:
             messages.error(request, exc.message)
-        return redirect('group_detail')
+        return redirect('group_detail_by_id', group_id=group.id)
 
 
-class WorkGroupLeaveView(GroupMemberRequiredMixin, View):
+class WorkGroupLeaveView(UserProfileMixin, View):
     def post(self, request, *args, **kwargs):
-        group = self.get_user_group()
-        if group.owner_id == request.user.id:
-            raise PermissionDenied('Group owner must transfer ownership or delete the group before leaving.')
+        profile = self.get_user_profile()
+        if profile.group is None:
+            raise PermissionDenied('You do not belong to any group.')
+        group = profile.group
         group.remove_member(request.user)
         messages.success(request, f'You have left {group.name}.')
         return redirect('home')
-
-
-class WorkGroupTransferOwnershipView(GroupManagerRequiredMixin, View):
-    def post(self, request, user_id: int, *args, **kwargs):
-        group = self.get_managed_group()
-        new_owner = get_object_or_404(User, pk=user_id)
-        try:
-            group.transfer_ownership(new_owner)
-            messages.success(request, f'Group ownership transferred to {new_owner.username}.')
-        except ValidationError as exc:
-            messages.error(request, exc.message)
-        return redirect('group_detail')

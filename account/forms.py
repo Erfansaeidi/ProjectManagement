@@ -108,8 +108,8 @@ class WorkGroupForm(BootstrapFormMixin, forms.ModelForm):
 class AddGroupMemberForm(BootstrapFormMixin, forms.Form):
     username = forms.CharField(
         max_length=150,
-        label='Username',
-        help_text='Enter the exact username of a user who does not belong to any group.',
+        label='Member Username',
+        help_text='Enter the username of an unassigned user to add as a group member.',
     )
 
     def __init__(self, *args, **kwargs):
@@ -124,7 +124,43 @@ class AddGroupMemberForm(BootstrapFormMixin, forms.Form):
             raise ValidationError('No user found with this username.') from exc
 
         profile, _ = Profile.objects.get_or_create(user=user)
-        if profile.group_id is not None or hasattr(user, 'owned_group'):
-            raise ValidationError('This user already belongs to or owns a group.')
+        if profile.is_admin:
+            raise ValidationError('Platform administrators cannot be added as group members.')
+        if profile.group_id is not None:
+            raise ValidationError('This user already belongs to a group.')
+
+        return user
+
+
+class AssignGroupManagerForm(BootstrapFormMixin, forms.Form):
+    username = forms.CharField(
+        max_length=150,
+        label='Manager Username',
+        help_text='Enter the username of an unassigned user or an existing member of this group.',
+    )
+
+    def __init__(self, *args, group: WorkGroup | None = None, **kwargs):
+        self.group = group
+        super().__init__(*args, **kwargs)
+        self._apply_bootstrap_classes()
+
+    def clean_username(self):
+        username = self.cleaned_data['username'].strip()
+        try:
+            user = User.objects.select_related('profile').get(username=username)
+        except User.DoesNotExist as exc:
+            raise ValidationError('No user found with this username.') from exc
+
+        profile, _ = Profile.objects.get_or_create(user=user)
+        if profile.is_admin:
+            raise ValidationError('Platform administrators cannot be assigned as group managers.')
+
+        if self.group is not None and profile.group_id == self.group.id:
+            if profile.role == Profile.Role.MANAGER:
+                raise ValidationError('This user is already a manager of this group.')
+            return user
+
+        if profile.group_id is not None:
+            raise ValidationError('This user already belongs to another group.')
 
         return user

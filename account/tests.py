@@ -29,9 +29,18 @@ class AccountRoleGroupAndProfileTests(TestCase):
         super().tearDownClass()
 
     def setUp(self):
+        self.admin_user = User.objects.create_user(
+            username='ceo_admin',
+            email='admin@example.com',
+            password='StrongPassword123!',
+        )
+        self.admin_user.profile.role = Profile.Role.ADMIN
+        self.admin_user.profile.save(update_fields=['role'])
+
         self.user_a = User.objects.create_user(username='alice', email='alice@example.com', password='StrongPassword123!')
         self.user_b = User.objects.create_user(username='bob', email='bob@example.com', password='StrongPassword123!')
         self.user_c = User.objects.create_user(username='charlie', email='charlie@example.com', password='StrongPassword123!')
+        self.user_d = User.objects.create_user(username='diana', email='diana@example.com', password='StrongPassword123!')
 
     def test_new_user_receives_none_role_and_profile(self):
         self.assertEqual(self.user_a.profile.role, Profile.Role.NONE)
@@ -93,24 +102,72 @@ class AccountRoleGroupAndProfileTests(TestCase):
         self.user_a.profile.refresh_from_db()
         self.assertFalse(bool(self.user_a.profile.profile_picture))
 
-    def test_group_creation_membership_and_isolation(self):
+    def test_only_admin_can_create_multiple_groups(self):
         self.client.force_login(self.user_a)
-        self.client.post(reverse('group_create'), data={'name': 'Alpha Team', 'description': 'Core'})
-        self.user_a.profile.refresh_from_db()
-        self.assertEqual(self.user_a.profile.role, Profile.Role.MANAGER)
+        forbidden_resp = self.client.post(
+            reverse('group_create'),
+            data={'name': 'Unauthorized Team', 'description': 'Should fail'},
+        )
+        self.assertEqual(forbidden_resp.status_code, 403)
+        self.assertEqual(WorkGroup.objects.count(), 0)
 
-        self.client.post(reverse('group_add_member'), data={'username': 'bob'})
+        self.client.force_login(self.admin_user)
+        resp_1 = self.client.post(
+            reverse('group_create'),
+            data={'name': 'Alpha Team', 'description': 'First group'},
+        )
+        resp_2 = self.client.post(
+            reverse('group_create'),
+            data={'name': 'Beta Team', 'description': 'Second group'},
+        )
+        self.assertEqual(resp_1.status_code, 302)
+        self.assertEqual(resp_2.status_code, 302)
+        self.assertEqual(WorkGroup.objects.filter(owner=self.admin_user).count(), 2)
+        self.admin_user.profile.refresh_from_db()
+        self.assertEqual(self.admin_user.profile.role, Profile.Role.ADMIN)
+
+    def test_admin_assigns_multiple_managers_and_adds_members_with_isolation(self):
+        self.client.force_login(self.admin_user)
+        self.client.post(reverse('group_create'), data={'name': 'Alpha Team', 'description': 'Core'})
+        self.client.post(reverse('group_create'), data={'name': 'Beta Team', 'description': 'Ops'})
+
+        alpha = WorkGroup.objects.get(name='Alpha Team')
+        beta = WorkGroup.objects.get(name='Beta Team')
+
+        # Admin assigns multiple managers to Alpha Team
+        self.client.post(reverse('group_assign_manager', args=[alpha.id]), data={'username': 'alice'})
+        self.client.post(reverse('group_assign_manager', args=[alpha.id]), data={'username': 'bob'})
+
+        # Admin adds members to Alpha Team and Beta Team
+        self.client.post(reverse('group_add_member_by_id', args=[alpha.id]), data={'username': 'charlie'})
+        self.client.post(reverse('group_add_member_by_id', args=[beta.id]), data={'username': 'diana'})
+
+        self.user_a.profile.refresh_from_db()
         self.user_b.profile.refresh_from_db()
-        self.assertEqual(self.user_b.profile.role, Profile.Role.MEMBER)
+        self.user_c.profile.refresh_from_db()
+        self.user_d.profile.refresh_from_db()
+
+        self.assertEqual(self.user_a.profile.role, Profile.Role.MANAGER)
+        self.assertEqual(self.user_b.profile.role, Profile.Role.MANAGER)
+        self.assertEqual(self.user_c.profile.role, Profile.Role.MEMBER)
+        self.assertEqual(self.user_d.profile.role, Profile.Role.MEMBER)
+        self.assertEqual(alpha.get_managers().count(), 2)
 
         # Same group member can view teammate profile
-        self.client.force_login(self.user_b)
+        self.client.force_login(self.user_c)
         allowed_resp = self.client.get(reverse('user_profile_detail', args=[self.user_a.id]))
         self.assertEqual(allowed_resp.status_code, 200)
 
-        # User outside group cannot view group or teammate profile (IDOR check)
-        self.client.force_login(self.user_c)
+        # User in Beta Team cannot access Alpha Team or view Alpha Team member profile
+        self.client.force_login(self.user_d)
         forbidden_profile = self.client.get(reverse('user_profile_detail', args=[self.user_a.id]))
         self.assertEqual(forbidden_profile.status_code, 403)
-        forbidden_group = self.client.get(reverse('group_detail'))
+        forbidden_group = self.client.get(reverse('group_detail_by_id', args=[alpha.id]))
         self.assertEqual(forbidden_group.status_code, 403)
+
+        # Group manager cannot assign or demote other managers
+        self.client.force_login(self.user_a)
+        demote_attempt = self.client.post(
+            reverse('group_demote_manager', args=[alpha.id, self.user_b.id])
+        )
+        self.assertEqual(demote_attempt.status_code, 403)

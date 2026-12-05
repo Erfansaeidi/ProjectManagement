@@ -22,27 +22,30 @@
                     <a class="nav-link" href="{% url 'home' %}">Home</a>
                 </li>
                 {% if user.is_authenticated %}
-                <li class="nav-item">
-                    <a class="nav-link" href="{% url 'my_profile' %}">My Profile</a>
-                </li>
-                {% if user.profile.group %}
                     <li class="nav-item">
-                        <a class="nav-link" href="{% url 'group_detail' %}">My Group</a>
+                        <a class="nav-link" href="{% url 'my_profile' %}">My Profile</a>
                     </li>
-                {% else %}
+                    {% if user.profile.is_admin %}
+                        <li class="nav-item">
+                            <a class="nav-link" href="{% url 'group_list' %}">Groups</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" href="{% url 'group_create' %}">Create Group</a>
+                        </li>
+                    {% elif user.profile.group %}
+                        <li class="nav-item">
+                            <a class="nav-link" href="{% url 'group_detail' %}">My Group</a>
+                        </li>
+                    {% endif %}
                     <li class="nav-item">
-                        <a class="nav-link" href="{% url 'group_create' %}">Create Group</a>
+                        <a class="nav-link" href="{% url 'ticket:ticket_list' %}">My Tickets</a>
                     </li>
+                    {% if user.is_staff %}
+                        <li class="nav-item">
+                            <a class="nav-link text-warning" href="{% url 'ticket:staff_ticket_list' %}">Support Desk</a>
+                        </li>
+                    {% endif %}
                 {% endif %}
-                <li class="nav-item">
-                    <a class="nav-link" href="{% url 'ticket:ticket_list' %}">My Tickets</a>
-                </li>
-                {% if user.is_staff %}
-                    <li class="nav-item">
-                        <a class="nav-link text-warning" href="{% url 'ticket:staff_ticket_list' %}">Support Desk</a>
-                    </li>
-                {% endif %}
-            {% endif %}
             </ul>
 
             {% if user.is_authenticated %}

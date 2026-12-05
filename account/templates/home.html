@@ -25,13 +25,18 @@
         <div class="col-md-6">
             <div class="card shadow-sm h-100">
                 <div class="card-body">
-                    <h5 class="card-title">Group Status</h5>
-                    {% if profile.group %}
-                        <p class="mb-2">You belong to <strong>{{ profile.group.name }}</strong>.</p>
+                    <h5 class="card-title">Group Management</h5>
+                    {% if profile.is_admin %}
+                        <p class="mb-3">You manage <strong>{{ admin_group_count }}</strong> group{{ admin_group_count|pluralize }}.</p>
+                        <div class="d-flex gap-2">
+                            <a href="{% url 'group_list' %}" class="btn btn-primary btn-sm">View All Groups</a>
+                            <a href="{% url 'group_create' %}" class="btn btn-success btn-sm">+ Create Group</a>
+                        </div>
+                    {% elif profile.group %}
+                        <p class="mb-2">You belong to <strong>{{ profile.group.name }}</strong> as <strong>{{ profile.get_role_display }}</strong>.</p>
                         <a href="{% url 'group_detail' %}" class="btn btn-primary btn-sm">Open Group Workspace</a>
                     {% else %}
-                        <p class="text-muted mb-2">You are not assigned to any group yet.</p>
-                        <a href="{% url 'group_create' %}" class="btn btn-success btn-sm">Create a New Group</a>
+                        <p class="text-muted mb-0">You are not assigned to any group yet. An administrator can assign you to a group.</p>
                     {% endif %}
                 </div>
             </div>

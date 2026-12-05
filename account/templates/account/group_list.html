@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Manage Groups{% endblock title %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h4 class="mb-0">Groups</h4>
+        <small class="text-muted">Create groups, assign multiple managers, and add members to any group.</small>
+    </div>
+    <a href="{% url 'group_create' %}" class="btn btn-success">+ Create New Group</a>
+</div>
+
+<div class="card shadow-sm">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Group</th>
+                    <th>Managers</th>
+                    <th>Members</th>
+                    <th>Created</th>
+                    <th class="text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for group in groups %}
+                    <tr>
+                        <td>
+                            <a href="{% url 'group_detail_by_id' group.id %}" class="fw-semibold text-decoration-none">
+                                {{ group.name }}
+                            </a>
+                            {% if group.description %}
+                                <div class="small text-muted">{{ group.description|truncatechars:80 }}</div>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <span class="badge bg-warning text-dark">{{ group.manager_count }} Manager{{ group.manager_count|pluralize }}</span>
+                        </td>
+                        <td>
+                            <span class="badge bg-secondary">{{ group.member_count }} Member{{ group.member_count|pluralize }}</span>
+                        </td>
+                        <td>{{ group.created_at|date:"Y-m-d" }}</td>
+                        <td class="text-end">
+                            <a href="{% url 'group_detail_by_id' group.id %}" class="btn btn-outline-primary btn-sm">Manage</a>
+                            <a href="{% url 'group_edit_by_id' group.id %}" class="btn btn-outline-secondary btn-sm">Edit</a>
+                            <a href="{% url 'group_delete_by_id' group.id %}" class="btn btn-outline-danger btn-sm">Delete</a>
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr>
+                        <td colspan="5" class="text-center text-muted py-4">
+                            No groups created yet. Click <strong>Create New Group</strong> to get started.
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock content %}
